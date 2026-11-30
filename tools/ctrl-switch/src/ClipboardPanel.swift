@@ -49,7 +49,7 @@ private final class ClipboardCell: NSTableCellView {
 }
 
 /// A fresh non-activating, key-capable panel for every presentation. No image survives hide().
-final class ClipboardPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate {
+final class ClipboardPanel: NSObject, ClipboardPanelPresenting, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate {
     var onSearch: ((String) -> Void)?
     var onChoose: ((String, Bool) -> Void)?
     var onPin: ((String, Bool) -> Void)?
@@ -82,6 +82,16 @@ final class ClipboardPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private let dates: DateFormatter = { let f = DateFormatter(); f.dateStyle = .short; f.timeStyle = .short; return f }()
     var isVisible: Bool { window?.isVisible == true }
     var query: String { search?.stringValue ?? "" }
+    var isReadyForPaste: Bool { true }
+    var uiProcessIDs: [pid_t] { [] }
+    var readyLatencyMilliseconds: Double { 0 }
+    func ownsProcess(_ pid: pid_t) -> Bool { false }
+    func confirmClear(keepingPinned: Bool, completion: @escaping (Bool) -> Void) {
+        completion(ClipboardDialogs.confirmClear(keepingPinned: keepingPinned))
+    }
+    func recordShortcut(_ current: ClipboardHotKey, completion: @escaping (ClipboardHotKey?) -> Void) {
+        completion(ClipboardDialogs.recordShortcut(current))
+    }
     var selectedID: String? { selected?.id }
     private var selected: ClipboardEntry? {
         guard let row = table?.selectedRow, rows.indices.contains(row) else { return nil }; return rows[row]
@@ -205,7 +215,7 @@ final class ClipboardPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
         updateSelection()
     }
-    func updateStatus(_ snapshot: ClipboardService.Snapshot, paused: Bool) {
+    func updateStatus(_ snapshot: ClipboardSnapshot, paused: Bool) {
         if snapshot.unavailable { statusLabel?.stringValue = "历史暂时不可用，请退出后重试" }
         else {
             statusLabel?.stringValue = "\(snapshot.count) 条 · \(ByteCountFormatter.string(fromByteCount: Int64(snapshot.bytes), countStyle: .file)) · \(paused ? "已暂停" : "本机保存")"
@@ -217,7 +227,10 @@ final class ClipboardPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate
     func showMessage(_ text: String) { hintLabel?.stringValue = text }
     func windowShouldClose(_ sender: NSWindow) -> Bool { onDismiss?(); return false }
     func windowDidResignKey(_ notification: Notification) { if !closing { onDismiss?() } }
-    func controlTextDidChange(_ obj: Notification) { pointerBaseline = NSEvent.mouseLocation; onSearch?(query) }
+    func controlTextDidChange(_ obj: Notification) {
+        if query.count > 4096 { search?.stringValue = String(query.prefix(4096)) }
+        pointerBaseline = NSEvent.mouseLocation; onSearch?(query)
+    }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableViewSelectionDidChange(_ notification: Notification) { updateSelection() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -282,4 +295,48 @@ final class ClipboardPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate
     @objc private func deleteClicked() { if let id = selectedID { onDelete?(id) } }
     @objc private func clearClicked() { onClear?() }
     @objc private func pauseClicked() { onPause?() }
+}
+
+private final class ClipboardShortcutRecorder: NSButton {
+    var hotKey = ClipboardHotKey.standard { didSet { title = hotKey.title } }
+    private var recording = false
+    override var acceptsFirstResponder: Bool { true }
+    override init(frame: NSRect) {
+        super.init(frame: frame); bezelStyle = .rounded; target = self; action = #selector(beginRecording)
+        setAccessibilityLabel("剪贴板历史快捷键")
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func beginRecording() { recording = true; title = "请按组合键…"; window?.makeFirstResponder(self) }
+    override func keyDown(with event: NSEvent) { if !capture(event) { super.keyDown(with: event) } }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { capture(event) || super.performKeyEquivalent(with: event) }
+    private func capture(_ event: NSEvent) -> Bool {
+        guard recording else { return false }
+        if event.keyCode == 53 { recording = false; title = hotKey.title; return true }
+        let modifiers = UInt64(event.modifierFlags.intersection([.command, .control, .option, .shift]).rawValue)
+        let value = ClipboardHotKey(keyCode: event.keyCode, modifiers: modifiers)
+        if value.isValid { recording = false; hotKey = value } else { NSSound.beep() }
+        return true
+    }
+}
+
+enum ClipboardDialogs {
+    static func confirmClear(keepingPinned: Bool) -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert(); alert.messageText = keepingPinned ? "清空未置顶的剪贴板历史？" : "清空全部剪贴板历史？"
+        alert.informativeText = keepingPinned ? "置顶记录和当前系统剪贴板会保留。" : "包括置顶记录；当前系统剪贴板会保留。"
+        alert.addButton(withTitle: "清空"); alert.addButton(withTitle: "取消")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+    static func recordShortcut(_ current: ClipboardHotKey) -> ClipboardHotKey? {
+        NSApp.activate(ignoringOtherApps: true)
+        let recorder = ClipboardShortcutRecorder(frame: NSRect(x: 0, y: 0, width: 290, height: 32)); recorder.hotKey = current
+        let alert = NSAlert(); alert.messageText = "剪贴板历史快捷键"
+        alert.informativeText = "点击下方按钮后按组合键。请使用至少两个修饰键与一个字母、数字或符号键；包含 Command、Control 或 Option。\n\n默认：⌘⇧C，Windows 键盘通常是 Win+Shift+C。"
+        alert.accessoryView = recorder
+        alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "恢复默认")
+        let result = alert.runModal()
+        if result == .alertFirstButtonReturn { return recorder.hotKey }
+        if result == .alertThirdButtonReturn { return .standard }
+        return nil
+    }
 }

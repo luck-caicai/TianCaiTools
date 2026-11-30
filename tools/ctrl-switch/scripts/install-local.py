@@ -55,6 +55,12 @@ def install(source, allow_migration):
     executable = destination / 'Contents/MacOS/CtrlSwitch'
     try:
         run(['/usr/bin/ditto', str(source), str(stage)])
+        helper = stage / 'Contents/Helpers/CtrlSwitchClipboardUI.app'
+        if helper.exists():
+            helper_info = plistlib.loads((helper / 'Contents/Info.plist').read_bytes())
+            if helper_info.get('CFBundleIdentifier') != 'local.ctrlswitch.clipboard-ui':
+                raise RuntimeError('Unexpected clipboard UI identity; existing app unchanged')
+            run(['/bin/zsh', str(tool / 'scripts/sign-app.sh'), str(helper)])
         run(['/bin/zsh', str(tool / 'scripts/sign-app.sh'), str(stage)])
         new_requirement = requirement(stage)
         if 'cdhash' in new_requirement or not ('certificate' in new_requirement or 'anchor' in new_requirement):
@@ -76,7 +82,8 @@ def install(source, allow_migration):
         if pids:
             for _ in range(3):
                 status = json.loads(subprocess.check_output([str(executable), '--live-status'], text=True))
-                if status.get('panelVisible') or status.get('clipboardPanelVisible') or status.get('captureInFlight'):
+                if (status.get('panelVisible') or status.get('clipboardPanelVisible')
+                        or status.get('clipboardUIProcessIDs') or status.get('captureInFlight')):
                     raise RuntimeError('A panel/capture is active; installation deferred')
                 time.sleep(0.4)
             os.kill(pids[0], signal.SIGTERM)

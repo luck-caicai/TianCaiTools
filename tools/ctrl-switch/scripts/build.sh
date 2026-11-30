@@ -8,9 +8,21 @@ task_app="$task_root/release/CtrlSwitch.app"
 if [[ "${1:-}" == '--versioned-output' ]]; then
     task_app="$task_root/release/CtrlSwitch-$task_version.app"
 fi
-mkdir -p "$task_build/module-cache" "$task_build/AppIcon.iconset" "$task_app/Contents/MacOS" "$task_app/Contents/Resources"
+task_helper="$task_app/Contents/Helpers/CtrlSwitchClipboardUI.app"
+mkdir -p "$task_build/module-cache" "$task_build/AppIcon.iconset" "$task_app/Contents/MacOS" "$task_app/Contents/Resources" "$task_helper/Contents/MacOS"
 export CLANG_MODULE_CACHE_PATH="$task_build/module-cache"
 export SWIFT_MODULECACHE_PATH="$task_build/module-cache"
+xcrun swiftc -O -whole-module-optimization -swift-version 5 -target arm64-apple-macos13.0 \
+    -module-cache-path "$task_build/module-cache" \
+    "$task_root/src/ClipboardState.swift" "$task_root/src/ClipboardUIProtocol.swift" \
+    "$task_root/src/ClipboardPanel.swift" "$task_root/src/ClipboardUIHost.swift" \
+    "$task_root/src/clipboard-ui/main.swift" -framework AppKit -framework ImageIO \
+    -o "$task_helper/Contents/MacOS/CtrlSwitchClipboardUI"
+cp "$task_root/Resources/ClipboardUI-Info.plist" "$task_helper/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $task_version" "$task_helper/Contents/Info.plist"
+task_bundle_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$task_root/Resources/Info.plist")"
+/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $task_bundle_build" "$task_helper/Contents/Info.plist"
+zsh "$task_root/scripts/sign-app.sh" "$task_helper"
 xcrun swiftc -O -whole-module-optimization -swift-version 5 -target arm64-apple-macos13.0 \
     -module-cache-path "$task_build/module-cache" \
     "$task_root"/src/*.swift \

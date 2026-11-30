@@ -4,13 +4,7 @@ import UniformTypeIdentifiers
 
 /// All pasteboard reads, hashing, image decoding and persistence stay off the keyboard/UI thread.
 final class ClipboardService {
-    struct Snapshot {
-        var count = 0
-        var bytes = 0
-        var captured = 0
-        var skipped = 0
-        var unavailable = false
-    }
+    typealias Snapshot = ClipboardSnapshot
     var onChanged: ((Snapshot) -> Void)?
     private let queue = DispatchQueue(label: "local.ctrlswitch.clipboard", qos: .utility)
     private let recordingGeneration = ClipboardGeneration()

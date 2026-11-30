@@ -37,6 +37,14 @@ struct ClipboardLimits {
     var thumbnailBytes = 192 * 1024
 }
 
+struct ClipboardSnapshot: Codable {
+    var count = 0
+    var bytes = 0
+    var captured = 0
+    var skipped = 0
+    var unavailable = false
+}
+
 /// Clipboard type policy adapted from Maccy 2.8.0 (MIT); see ThirdPartyNotices.txt.
 enum ClipboardCapturePolicy {
     static let ownType = "local.ctrlswitch.clipboard.internal"

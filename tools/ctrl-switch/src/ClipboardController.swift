@@ -1,34 +1,12 @@
 import AppKit
 import ApplicationServices
 
-private final class ClipboardShortcutRecorder: NSButton {
-    var hotKey = ClipboardHotKey.standard { didSet { title = hotKey.title } }
-    private var recording = false
-    override var acceptsFirstResponder: Bool { true }
-    override init(frame: NSRect) {
-        super.init(frame: frame); bezelStyle = .rounded; target = self; action = #selector(beginRecording)
-        setAccessibilityLabel("剪贴板历史快捷键")
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    @objc private func beginRecording() { recording = true; title = "请按组合键…"; window?.makeFirstResponder(self) }
-    override func keyDown(with event: NSEvent) { if !capture(event) { super.keyDown(with: event) } }
-    override func performKeyEquivalent(with event: NSEvent) -> Bool { capture(event) || super.performKeyEquivalent(with: event) }
-    private func capture(_ event: NSEvent) -> Bool {
-        guard recording else { return false }
-        if event.keyCode == 53 { recording = false; title = hotKey.title; return true }
-        let modifiers = UInt64(event.modifierFlags.intersection([.command, .control, .option, .shift]).rawValue)
-        let value = ClipboardHotKey(keyCode: event.keyCode, modifiers: modifiers)
-        if value.isValid { recording = false; hotKey = value } else { NSSound.beep() }
-        return true
-    }
-}
-
 final class ClipboardController {
     static let pasteEventTag: Int64 = 0x4353435041535445
     var onChanged: (() -> Void)?
     var onWillShow: (() -> Void)?
     var onReleasesDrained: (() -> Void)?
-    let panel = ClipboardPanel()
+    let panel: ClipboardPanelPresenting
     private let service: ClipboardService
     private let pasteboard: NSPasteboard
     private let allowsAutomaticPaste: Bool
@@ -40,6 +18,7 @@ final class ClipboardController {
     private var searchWork: DispatchWorkItem?
     private var keyboardAvailable = false
     private var sessionActive = true
+    private var recordingShortcut = false
     private var sourceApplication: NSRunningApplication?
     private var sourceWindow: AXUIElement?
     private var applicationObserver: NSObjectProtocol?
@@ -57,7 +36,8 @@ final class ClipboardController {
     var cacheBytes: Int { cache.values.reduce(0) { $0 + $1.bytesPerRow * $1.height } }
 
     init(defaults: UserDefaults = .standard, enabled: Bool, root: URL? = nil, pasteboard: NSPasteboard = .general,
-         allowsAutomaticPaste: Bool = true) {
+         allowsAutomaticPaste: Bool = true, presenter: ClipboardPanelPresenting? = nil) {
+        panel = presenter ?? ClipboardPanel()
         self.defaults = defaults; isEnabled = enabled; isPaused = defaults.bool(forKey: "clipboardPaused")
         self.pasteboard = pasteboard; self.allowsAutomaticPaste = allowsAutomaticPaste
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -85,6 +65,7 @@ final class ClipboardController {
         ) { [weak self] notification in
             guard let self, let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            if self.panel.ownsProcess(app.processIdentifier) { return }
             if (self.panel.isVisible && app.processIdentifier != self.sourceApplication?.processIdentifier)
                 || (self.pendingTargetPID != nil && app.processIdentifier != self.pendingTargetPID) { self.dismiss() }
         }
@@ -92,7 +73,7 @@ final class ClipboardController {
     }
     func setEnabled(_ value: Bool) {
         isEnabled = value; defaults.set(value, forKey: "clipboardHistoryEnabled")
-        keys.enabled = value && keyboardAvailable && sessionActive
+        keys.enabled = value && keyboardAvailable && sessionActive && !recordingShortcut
         if !value { dismiss() }
         reconcileRecording(); onChanged?()
     }
@@ -102,12 +83,12 @@ final class ClipboardController {
         reconcileRecording(); panel.updateStatus(snapshot, paused: isPaused); onChanged?()
     }
     func setKeyboardAvailable(_ value: Bool) {
-        keyboardAvailable = value; keys.enabled = isEnabled && value && sessionActive
+        keyboardAvailable = value; keys.enabled = isEnabled && value && sessionActive && !recordingShortcut
         if !value { interrupt() }
     }
     func setSessionActive(_ value: Bool) {
         guard sessionActive != value else { return }
-        sessionActive = value; keys.enabled = isEnabled && keyboardAvailable && value
+        sessionActive = value; keys.enabled = isEnabled && keyboardAvailable && value && !recordingShortcut
         if !value { interrupt() }
         reconcileRecording()
     }
@@ -241,7 +222,8 @@ final class ClipboardController {
             pendingTargetPID = nil; lastAction = "pasteCancelled"; onChanged?(); return
         }
         let flags = CGEventSource.flagsState(.combinedSessionState).intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
-        guard flags.isEmpty, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else {
+        guard flags.isEmpty, panel.isReadyForPaste,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
                 self?.waitToPaste(payload, target: target, window: window, clipboardCount: clipboardCount, token: token, deadline: deadline)
             }; return
@@ -264,7 +246,7 @@ final class ClipboardController {
                 }
                 let currentFlags = CGEventSource.flagsState(.combinedSessionState).intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
                 guard currentFlags.isEmpty, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier,
-                      self.pasteboard.changeCount == clipboardCount, self.keyboardAvailable else {
+                      self.pasteboard.changeCount == clipboardCount, self.keyboardAvailable, self.panel.isReadyForPaste else {
                     self.pendingTargetPID = nil; self.lastAction = "pasteCancelled"; self.onChanged?(); return
                 }
                 guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
@@ -288,31 +270,34 @@ final class ClipboardController {
         return pasteboard.writeObjects([item])
     }
     func clearHistory(keepingPinned: Bool) {
-        let alert = NSAlert(); alert.messageText = keepingPinned ? "清空未置顶的剪贴板历史？" : "清空全部剪贴板历史？"
-        alert.informativeText = keepingPinned ? "置顶记录和当前系统剪贴板会保留。" : "包括置顶记录；当前系统剪贴板会保留。"
-        alert.addButton(withTitle: "清空"); alert.addButton(withTitle: "取消")
-        if alert.runModal() == .alertFirstButtonReturn { service.clear(keepingPinned: keepingPinned) }
+        dismiss(); onWillShow?()
+        let previous = NSWorkspace.shared.frontmostApplication
+        panel.confirmClear(keepingPinned: keepingPinned) { [weak self] answer in
+            guard let self else { return }
+            if answer { self.service.clear(keepingPinned: keepingPinned) }
+            self.restoreAfterDialog(previous)
+        }
     }
     func configureShortcut() {
         dismiss(); onWillShow?()
         let previousApplication = NSWorkspace.shared.frontmostApplication
-        NSApp.activate(ignoringOtherApps: true)
-        defer {
-            if let previousApplication, !previousApplication.isTerminated,
-               previousApplication.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-                previousApplication.activate(options: [.activateIgnoringOtherApps])
+        recordingShortcut = true; keys.enabled = false
+        panel.recordShortcut(hotKey) { [weak self] value in
+            guard let self else { return }
+            self.recordingShortcut = false
+            self.keys.enabled = self.isEnabled && self.keyboardAvailable && self.sessionActive
+            if let value, value.isValid {
+                self.keys.hotKey = value
+                if let data = try? JSONEncoder().encode(value) { self.defaults.set(data, forKey: "clipboardHotKey") }
             }
+            self.restoreAfterDialog(previousApplication); self.onChanged?()
         }
-        let recorder = ClipboardShortcutRecorder(frame: NSRect(x: 0, y: 0, width: 290, height: 32)); recorder.hotKey = hotKey
-        let alert = NSAlert(); alert.messageText = "剪贴板历史快捷键"
-        alert.informativeText = "点击下方按钮后按组合键。请使用至少两个修饰键与一个字母、数字或符号键；包含 Command、Control 或 Option。\n\n默认：⌘⇧C，Windows 键盘通常是 Win+Shift+C。"
-        alert.accessoryView = recorder
-        alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "恢复默认")
-        let result = alert.runModal()
-        if result == .alertFirstButtonReturn { keys.hotKey = recorder.hotKey }
-        else if result == .alertThirdButtonReturn { keys.hotKey = .standard }
-        else { return }
-        if let data = try? JSONEncoder().encode(keys.hotKey) { defaults.set(data, forKey: "clipboardHotKey") }
-        onChanged?()
+    }
+    private func restoreAfterDialog(_ previous: NSRunningApplication?) {
+        guard let previous, !previous.isTerminated, previous.processIdentifier != getpid() else { return }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if front == nil || front == getpid() || front.map({ panel.ownsProcess($0) }) == true {
+            previous.activate(options: [.activateIgnoringOtherApps])
+        }
     }
 }

@@ -42,7 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switcher = WindowSwitcherController(enabled: defaults.bool(forKey: "altTabEnabled"),
             previewsEnabled: defaults.bool(forKey: "windowPreviewsEnabled"))
         clipboard = ClipboardController(enabled: !preview && defaults.bool(forKey: "clipboardHistoryEnabled"),
-            root: preview ? FileManager.default.temporaryDirectory.appendingPathComponent("ctrl-switch-preview-" + UUID().uuidString) : nil)
+            root: preview ? FileManager.default.temporaryDirectory.appendingPathComponent("ctrl-switch-preview-" + UUID().uuidString) : nil,
+            presenter: ClipboardUIProcess())
         controller.onStatusChanged = { [weak self] _ in self?.updateAppearance() }
         controller.onAvailabilityChanged = { [weak self] available in
             self?.switcher.setKeyboardAvailable(available)
@@ -421,6 +422,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "clipboardThumbnailCacheBytes": clipboard.cacheBytes, "clipboardPanelVisible": clipboard.panel.isVisible,
             "clipboardCaptured": clipboard.snapshot.captured, "clipboardSkipped": clipboard.snapshot.skipped,
             "clipboardStorageUnavailable": clipboard.snapshot.unavailable, "clipboardLastAction": clipboard.lastAction,
+            "clipboardUIProcessIDs": clipboard.panel.uiProcessIDs,
+            "clipboardUIReadyLatencyMilliseconds": clipboard.panel.readyLatencyMilliseconds,
             "switcherInputBypassed": switcher.isInputBypassed,
             "previewsEnabled": switcher.previewsEnabled, "previewStatus": switcher.previews.status.rawValue,
             "windowCount": switcher.inventory.windows.count,

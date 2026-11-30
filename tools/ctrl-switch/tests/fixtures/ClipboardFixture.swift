@@ -16,6 +16,7 @@ import Darwin
     static var rawPNG = Data()
     static var rawTIFF = Data()
     static var seedCount = 0
+    static var memorySamples: [String: UInt64] = [:]
     static func after(_ seconds: Double, _ body: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: body) }
     static func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
     static var content: NSView? { NSApp.windows.first(where: { $0.isVisible && $0.title == "剪贴板历史" })?.contentView }
@@ -72,6 +73,7 @@ import Darwin
         app.run()
     }
     static func initialPanel() {
+        memorySamples["mixedPanelOpen"] = footprint()
         checks["loadedPersistentRecords"] = controller.snapshot.count == seedCount
         checks["panelHasAllRows"] = table?.numberOfRows == seedCount && controller.panel.isVisible
         checks["imagePreviewDecodedWithinBudget"] = controller.cacheBytes > 0 && controller.cacheBytes <= 4 * 1024 * 1024
@@ -88,7 +90,7 @@ import Darwin
             after(0.35) {
                 if let root = content, let search = views(root).compactMap({ $0 as? NSSearchField }).first {
                     search.stringValue = "needleattheend"
-                    controller.panel.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+                    (controller.panel as? ClipboardPanel)?.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
                 }
                 after(0.4) {
                     checks["searchFindsTextBeyondPreview"] = table?.numberOfRows == 1
@@ -103,7 +105,7 @@ import Darwin
                     let before = privateBoard.changeCount
                     checks["editingCopyActionWired"] = click("复制")
                     if let root = content, let field = views(root).compactMap({ $0 as? NSSearchField }).first {
-                        field.stringValue = ""; controller.panel.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+                        field.stringValue = ""; (controller.panel as? ClipboardPanel)?.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
                     }
                     after(0.3) {
                         checks["editingSearchCancelsPendingCopy"] = privateBoard.changeCount == before && controller.panel.isVisible
@@ -178,7 +180,9 @@ import Darwin
                 .filter { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == getpid() }
             checks["noWindowServerSurfaceRemains"] = ownWindows.isEmpty
             let success = checks.values.allSatisfy { $0 }
+            memorySamples["mixedPanelClosed"] = footprint()
             let report: [String: Any] = ["passed": success, "checks": checks,
+                "physicalFootprintBytes": memorySamples,
                 "generalClipboardCounterChangedDuringTest": NSPasteboard.general.changeCount != originalChange,
                 "scope": "isolated pasteboard, synthetic images/text, production store/service/panel; no global input or automatic paste"]
             if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted]) { try? data.write(to: output) }
