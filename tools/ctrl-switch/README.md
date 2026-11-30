@@ -18,7 +18,7 @@
 
 建议将程序放在「应用程序」文件夹后再授权，之后保持应用的位置不变。程序会记住开关状态；登录时启动默认关闭，可从右键菜单开启。
 
-如果自行重新编译后出现「系统开关已开，但程序仍提示授权」：先在系统权限列表中选中本程序，用「－」移除旧记录，再用「＋」重新添加当前安装的 `/Applications/CtrlSwitch.app`。本机构建采用 ad-hoc 签名，编译变更会更新签名；单纯关闭再开启旧授权可能仍保留旧版本记录。
+如果使用 ad-hoc 构建，重新编译后可能出现「系统开关已开，但程序仍提示授权」：系统记录的是该次构建的内容指纹，更新后可能需要移除旧记录，再添加当前安装的 `/Applications/CtrlSwitch.app`。正常长期更新应保持同一证书签名身份，见下文「固定本机签名」。首次从 ad-hoc 迁移到固定证书仍需重新确认权限。
 
 | 组合键 | 开启后的操作 |
 | --- | --- |
@@ -151,7 +151,21 @@ zsh scripts/test.sh
 zsh scripts/build.sh
 ```
 
-构建产物位于本工具的 `release/CtrlSwitch.app` 和 `release/ctrl-switch-<版本>-macos-arm64.zip`，使用 ad-hoc 签名，尚未经过 Apple Developer ID 签名与公证。
+构建产物位于本工具的 `release/CtrlSwitch.app` 和 `release/ctrl-switch-<版本>-macos-arm64.zip`。没有配置证书时使用 ad-hoc 签名；当前云端构建尚未配置 Apple Developer ID 与公证。
+
+### 固定本机签名
+
+在自己的 Mac 上持续更新时，可长期复用同一代码签名证书和私钥，保持 Bundle ID、安装位置及证书身份一致。私钥留在本机钥匙串，不加入 Git 或公开发布附件。使用本机证书不等同于 Apple Developer ID 发行签名或公证；面向其他用户正式分发应另行配置发行证书。
+
+`scripts/sign-app.sh` 支持证书 SHA-1，通过 `CTRLSWITCH_SIGNING_IDENTITY` 指定；`CTRLSWITCH_SIGNING_KEYCHAIN` 可指定包含私钥的钥匙串。也可以把证书的 40 位 SHA-1 单独保存到 `~/Library/Application Support/TianCaiTools/Signing/ctrl-switch-identity.txt`，以后本机正常构建会自动使用它。该配置只包含公开指纹，不包含私钥或密码。
+
+尚无证书且明确选择免费本机签名时，可运行 `python3 scripts/create-local-signing.py --create`。这是一次性、需要明确同意的新建长期签名密钥操作，不由构建或 CI 自动调用。脚本在登录钥匙串生成专用、不可导出的私钥，仅预授权 Apple codesign 使用；不修改系统信任，也不上传凭据。原始导入材料用完即删除。发现已有配置时复用，配置损坏或已有证书但配置丢失时停止，不擅自重新生成。
+
+首次使用私钥时，macOS 仍可能出现钥匙串验证。请在系统弹窗自行完成验证；若希望后续构建记住 Apple codesign 对这枚专用私钥的访问，可选择「始终允许」。不要把登录密码、私钥或导入密码放进仓库。
+
+已配置固定身份但证书不可用时，构建会失败，不静默回退到 ad-hoc，避免下次更新又改变权限身份。GitHub Actions 默认忽略本机配置文件；云端签名需显式配置，不能把本机固定签名的权限延续效果当成所有下载版本的保证。系统增加新的权限、变更隐私策略或签名身份迁移时仍可能需要再次确认。
+
+本机后续更新可用 `python3 scripts/install-local.py` 安装本地构建，或传入已核对官方附件校验和后解压的 `CtrlSwitch.app` 路径。安装器在暂存副本上复用固定签名，验证与当前版本的身份互相兼容后才退出旧程序、替换并备份；面板/截图活跃时中止。直接用身份不同的云端 ad-hoc App 覆盖安装仍可能导致权限失效。首次从旧身份迁移需明确传入 `--allow-identity-migration`，正常后续更新不用该参数。
 
 ```sh
 release/CtrlSwitch.app/Contents/MacOS/CtrlSwitch --diagnose

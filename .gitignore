@@ -15,6 +15,11 @@
 *.pfx
 *.p12
 *.key
+*.pem
+*.keychain*
+ctrlswitch-signing-*/
+__pycache__/
+*.py[cod]
 .DS_Store
 Thumbs.db
 Desktop.ini

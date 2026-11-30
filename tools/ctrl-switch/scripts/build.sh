@@ -20,7 +20,7 @@ cp "$task_root/Resources/Info.plist" "$task_app/Contents/Info.plist"
 cp "$task_root/Resources/ThirdPartyNotices.txt" "$task_app/Contents/Resources/ThirdPartyNotices.txt"
 xcrun swift -module-cache-path "$task_build/module-cache" "$task_root/scripts/make-icon.swift" \
     "$task_build/AppIcon.iconset" "$task_app/Contents/Resources/AppIcon.icns"
-codesign --force --sign - --timestamp=none "$task_app"
+zsh "$task_root/scripts/sign-app.sh" "$task_app"
 task_package="$task_root/release/$task_id-$task_version-macos-arm64.zip"
 ditto -c -k --keepParent "$task_app" "$task_package"
 cp "$task_root/README.md" "$task_root/release/使用说明.md"
