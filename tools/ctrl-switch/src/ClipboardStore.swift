@@ -26,7 +26,8 @@ final class ClipboardStore {
         if fm.fileExists(atPath: index.path) {
             guard try regularSize(index) <= 2 * 1024 * 1024,
                   let saved = try? JSONDecoder().decode(Index.self, from: Data(contentsOf: index)),
-                  saved.schema == 1, saved.entries.count <= limits.itemCount else { throw Failure.corruptIndex }
+                  // Schema 1 previously retained 200 records. Validate them all before reducing the limit.
+                  saved.schema == 1, saved.entries.count <= max(200, limits.itemCount) else { throw Failure.corruptIndex }
             var seen = Set<String>()
             for entry in saved.entries {
                 guard valid(entry), seen.insert(entry.id).inserted,
@@ -37,6 +38,11 @@ final class ClipboardStore {
             }
             entries = saved.entries
             guard totalBytes <= limits.totalBytes else { throw Failure.corruptIndex }
+            let reduced = reducedToItemLimit(entries)
+            if reduced.count != entries.count {
+                try persist(reduced)
+                entries = reduced
+            }
         }
         // Only remove our UUID-named orphan files after a complete, valid index was loaded.
         let referenced = Set(entries.flatMap { [$0.id + ".payload", $0.id + ".thumbnail.png"] })
@@ -82,7 +88,10 @@ final class ClipboardStore {
     func setPinned(_ id: String, _ pinned: Bool) throws {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         var next = entries; next[index].pinned = pinned
-        try persist(next); entries = next
+        next = reducedToItemLimit(next)
+        try persist(next)
+        let removed = entries.filter { old in !next.contains(where: { $0.id == old.id }) }
+        entries = next; removed.forEach(removeFiles)
     }
     func remove(_ id: String) throws {
         guard let entry = entries.first(where: { $0.id == id }) else { return }
@@ -118,6 +127,16 @@ final class ClipboardStore {
         return result
     }
 
+    private func reducedToItemLimit(_ values: [ClipboardEntry]) -> [ClipboardEntry] {
+        // A lower quota must not silently remove legacy pins. Unpinning makes them eligible again.
+        let retainedCount = max(limits.itemCount, values.filter(\.pinned).count)
+        guard values.count > retainedCount else { return values }
+        let oldest = values.filter { !$0.pinned }.sorted {
+            $0.copiedAt == $1.copiedAt ? $0.id < $1.id : $0.copiedAt < $1.copiedAt
+        }
+        let removed = Set(oldest.prefix(values.count - retainedCount).map(\.id))
+        return values.filter { !removed.contains($0.id) }
+    }
     private static func digest(kind: ClipboardKind, data: Data) -> String {
         var hash = SHA256(); hash.update(data: Data(kind.rawValue.utf8)); hash.update(data: data)
         return hash.finalize().map { String(format: "%02x", $0) }.joined()

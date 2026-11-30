@@ -49,6 +49,8 @@ enum ClipboardTests {
             do { try quota.insert(kind: .text, data: Data(repeating: 1, count: 11), preview: "oversized"); check(false, "oversized capture must fail") }
             catch ClipboardStore.Failure.invalidItem { check(quota.entries.count == 2, "oversized capture cannot evict valid history") }
 
+            try reducedLimitTests(check, root: root)
+
             let failureRoot = root.appendingPathComponent("failure")
             let failing = try ClipboardStore(root: failureRoot)
             let kept = try failing.insert(kind: .text, data: Data("keep".utf8), preview: "keep")
@@ -77,6 +79,70 @@ enum ClipboardTests {
         } catch {
             check(false, "clipboard persistence test failed: \(type(of: error))")
         }
+    }
+    private static func reducedLimitTests(_ check: (Bool, String) -> Void, root: URL) throws {
+        let fm = FileManager.default, legacyRoot = root.appendingPathComponent("legacy-limit")
+        var oldLimits = ClipboardLimits(); oldLimits.itemCount = 200
+        let legacy = try ClipboardStore(root: legacyRoot, limits: oldLimits)
+        var created: [ClipboardEntry] = []
+        for index in 0..<61 {
+            let value = try legacy.insert(kind: index == 0 ? .png : .text,
+                data: Data("legacy-\(index)".utf8), preview: "legacy \(index)",
+                thumbnail: index == 0 ? Data([1, 2, 3]) : nil, now: Date(timeIntervalSince1970: Double(index)))
+            created.append(value)
+        }
+        try legacy.setPinned(created[1].id, true)
+        try Data("unrelated".utf8).write(to: legacyRoot.appendingPathComponent("unrelated.txt"))
+        let invalidRoot = root.appendingPathComponent("invalid-legacy-limit")
+        try fm.copyItem(at: legacyRoot, to: invalidRoot)
+        let invalidIndex = invalidRoot.appendingPathComponent("index.json")
+        var bad = try JSONSerialization.jsonObject(with: Data(contentsOf: invalidIndex)) as! [String: Any]
+        var rows = bad["entries"] as! [[String: Any]]; rows[60]["id"] = "../outside"; bad["entries"] = rows
+        let invalidBytes = try JSONSerialization.data(withJSONObject: bad); try invalidBytes.write(to: invalidIndex)
+        do { _ = try ClipboardStore(root: invalidRoot); check(false, "invalid legacy index must not be pruned") }
+        catch {
+            check(try Data(contentsOf: invalidIndex) == invalidBytes
+                && fm.fileExists(atPath: invalidRoot.appendingPathComponent(created[0].id + ".payload").path),
+                "legacy validation failure preserves index and eviction candidates")
+        }
+
+        let reduced = try ClipboardStore(root: legacyRoot)
+        check(reduced.entries.count == 50, "old 61-record history migrates to the default 50-record quota")
+        check(reduced.entries.contains { $0.id == created[1].id && $0.pinned }, "quota reduction retains the old pinned record")
+        check(Set(reduced.entries.map(\.id)) == Set(created.suffix(49).map(\.id) + [created[1].id]),
+            "quota reduction keeps exactly the newest eligible records plus pins")
+        check(!fm.fileExists(atPath: legacyRoot.appendingPathComponent(created[0].id + ".payload").path)
+            && !fm.fileExists(atPath: legacyRoot.appendingPathComponent(created[0].id + ".thumbnail.png").path),
+            "migration removes evicted original and thumbnail files")
+        check(fm.fileExists(atPath: legacyRoot.appendingPathComponent("unrelated.txt").path), "migration does not remove unrelated files")
+        check(try ClipboardStore(root: legacyRoot).entries == reduced.entries, "reduced history persists across restart")
+        let newest = try reduced.insert(kind: .text, data: Data("newest-record".utf8), preview: "newest", now: Date(timeIntervalSince1970: 100))
+        check(reduced.entries.count == 50 && reduced.entries.contains { $0.id == newest.id }
+            && !reduced.entries.contains { $0.id == created[12].id }, "record 51 replaces the oldest unpinned record")
+
+        let pinsRoot = root.appendingPathComponent("legacy-pins")
+        let oldPins = try ClipboardStore(root: pinsRoot, limits: oldLimits)
+        for index in 0..<51 {
+            let item = try oldPins.insert(kind: .text, data: Data("pin-\(index)".utf8), preview: "pin", now: Date(timeIntervalSince1970: Double(index)))
+            try oldPins.setPinned(item.id, true)
+        }
+        let pins = try ClipboardStore(root: pinsRoot)
+        check(pins.entries.count == 51 && pins.entries.allSatisfy(\.pinned), "legacy pins above the new quota are preserved")
+        do { try pins.insert(kind: .text, data: Data("new".utf8), preview: "new"); check(false, "legacy full pins reject new capture") }
+        catch ClipboardStore.Failure.capacity { check(pins.entries.count == 51, "full legacy pins do not grow or lose records") }
+        let unpin = pins.entries[0].id, index = pinsRoot.appendingPathComponent("index.json"), backup = pinsRoot.appendingPathComponent("saved-index")
+        try fm.moveItem(at: index, to: backup); try fm.createDirectory(at: index, withIntermediateDirectories: false)
+        do { try pins.setPinned(unpin, false); check(false, "failed unpin migration must be reported") }
+        catch {
+            check(pins.entries.count == 51 && pins.entries.allSatisfy(\.pinned)
+                && fm.fileExists(atPath: pinsRoot.appendingPathComponent(unpin + ".payload").path),
+                "failed quota commit preserves pin state and payloads")
+        }
+        try fm.removeItem(at: index); try fm.moveItem(at: backup, to: index)
+        try pins.setPinned(unpin, false)
+        check(pins.entries.count == 50 && !fm.fileExists(atPath: pinsRoot.appendingPathComponent(unpin + ".payload").path),
+            "unpinning legacy overflow converges to 50 and removes the eligible payload")
+        check(try ClipboardStore(root: pinsRoot).entries.count == 50, "legacy pin convergence is durable")
     }
     private static func inputTests(_ check: (Bool, String) -> Void) {
         let stringType = ClipboardKind.text.pasteboardType

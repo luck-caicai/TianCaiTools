@@ -30,7 +30,7 @@ struct ClipboardEntry: Codable, Equatable {
 }
 
 struct ClipboardLimits {
-    var itemCount = 200
+    var itemCount = 50
     var totalBytes = 256 * 1024 * 1024
     var itemBytes = 32 * 1024 * 1024
     var textBytes = 1024 * 1024

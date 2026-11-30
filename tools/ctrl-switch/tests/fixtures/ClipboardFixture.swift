@@ -208,7 +208,7 @@ import Darwin
         guard root.lastPathComponent.hasPrefix("clipboard-stress-") else { exit(2) }
         do {
             let store = try ClipboardStore(root: root)
-            for index in 0..<200 {
+            for index in 0..<ClipboardLimits().itemCount {
                 try autoreleasepool {
                     let context = CGContext(data: nil, width: 1600, height: 1000, bitsPerComponent: 8, bytesPerRow: 0,
                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -244,7 +244,7 @@ import Darwin
                 controller.dismiss()
                 after(1.2) {
                     samples["panelClosed"] = footprint()
-                    let passed = count == 200 && decoded > 0 && decoded <= 4 * 1024 * 1024
+                    let passed = count == ClipboardLimits().itemCount && decoded > 0 && decoded <= 4 * 1024 * 1024
                         && controller.cacheBytes == 0 && !controller.panel.isVisible && board.name != NSPasteboard.general.name
                     let report: [String: Any] = ["passed": passed, "imageCount": count, "diskBytes": bytes,
                         "sourceImagePixels": [1600, 1000], "decodedCacheWhileOpen": decoded,
