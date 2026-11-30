@@ -17,6 +17,7 @@ xcrun swiftc -O -whole-module-optimization -swift-version 5 -target arm64-apple-
     -framework AppKit -framework ApplicationServices -framework ServiceManagement -framework ScreenCaptureKit \
     -o "$task_app/Contents/MacOS/CtrlSwitch"
 cp "$task_root/Resources/Info.plist" "$task_app/Contents/Info.plist"
+cp "$task_root/Resources/ThirdPartyNotices.txt" "$task_app/Contents/Resources/ThirdPartyNotices.txt"
 xcrun swift -module-cache-path "$task_build/module-cache" "$task_root/scripts/make-icon.swift" \
     "$task_build/AppIcon.iconset" "$task_app/Contents/Resources/AppIcon.icns"
 codesign --force --sign - --timestamp=none "$task_app"

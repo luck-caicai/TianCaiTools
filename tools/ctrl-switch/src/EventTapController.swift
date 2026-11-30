@@ -24,9 +24,12 @@ final class EventTapController {
     var onKeyboardEvent: ((CGEventType, CGEvent) -> Bool)?
     var onInputInterrupted: (() -> Void)?
     var onRemotePassthroughChanged: ((Bool) -> Void)?
-    var hasPendingSwitcherReleases: (() -> Bool)?
+    var onSessionActiveChanged: ((Bool) -> Void)?
+    var hasPendingShortcutReleases: (() -> Bool)?
+    private var reportedSessionActive = true
     private(set) var isAvailable = false
     var switcherEnabled = false { didSet { reconcile() } }
+    var historyEnabled = false { didSet { reconcile() } }
 
     var isEnabled: Bool {
         get { transformer.isEnabled }
@@ -47,8 +50,7 @@ final class EventTapController {
             forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             self?.sessionIsActive = false
-            self?.stopTap()
-            self?.setStatus(.suspended)
+            self?.reconcile()
         })
         workspaceObservers.append(center.addObserver(
             forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main
@@ -68,8 +70,7 @@ final class EventTapController {
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
             self?.systemIsAwake = false
-            self?.stopTap()
-            self?.setStatus(.suspended)
+            self?.reconcile()
         })
         workspaceObservers.append(center.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -93,15 +94,17 @@ final class EventTapController {
     }
 
     func reconcile() {
-        guard sessionIsActive, systemIsAwake, !screenIsLocked else {
+        let active = sessionIsActive && systemIsAwake && !screenIsLocked
+        if active != reportedSessionActive { reportedSessionActive = active; onSessionActiveChanged?(active) }
+        guard active else {
             permissionTimer?.invalidate(); permissionTimer = nil
             stopTap(); setStatus(.suspended); return
         }
-        guard transformer.isEnabled || switcherEnabled else {
+        guard transformer.isEnabled || switcherEnabled || historyEnabled else {
             permissionTimer?.invalidate()
             permissionTimer = nil
             // Keep the tap only long enough to deliver matching releases for keys already down.
-            if transformer.mappedKeysDown.isEmpty && hasPendingSwitcherReleases?() != true { stopTap() }
+            if transformer.mappedKeysDown.isEmpty && hasPendingShortcutReleases?() != true { stopTap() }
             setStatus(.disabled)
             return
         }
@@ -160,6 +163,7 @@ final class EventTapController {
             return Unmanaged.passUnretained(event)
         }
 
+        if event.getIntegerValueField(.eventSourceUserData) == ClipboardController.pasteEventTag { return Unmanaged.passUnretained(event) }
         if onKeyboardEvent?(type, event) == true { return nil }
         let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
         if let flags = transformer.transformedFlags(
@@ -168,8 +172,8 @@ final class EventTapController {
             event.flags = flags
         }
 
-        if !transformer.isEnabled, !switcherEnabled, transformer.mappedKeysDown.isEmpty,
-           hasPendingSwitcherReleases?() != true {
+        if !transformer.isEnabled, !switcherEnabled, !historyEnabled, transformer.mappedKeysDown.isEmpty,
+           hasPendingShortcutReleases?() != true {
             DispatchQueue.main.async { [weak self] in self?.reconcile() }
         }
         return Unmanaged.passUnretained(event)

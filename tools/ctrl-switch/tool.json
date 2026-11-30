@@ -1,7 +1,7 @@
 {
   "id": "ctrl-switch",
   "name": "TianCai快捷键开关",
-  "description": "菜单栏切换七组 Ctrl 快捷键，提供原生 Alt+Tab 窗口切换与按需预览",
+  "description": "菜单栏七组 Ctrl 快捷键、Alt+Tab 窗口预览与本地文字图片剪贴板历史",
   "type": "swift-macos",
   "project": "Resources/Info.plist",
   "executable": "CtrlSwitch.app"

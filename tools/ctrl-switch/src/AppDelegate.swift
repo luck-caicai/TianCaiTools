@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
     private var controller: EventTapController!
     private var switcher: WindowSwitcherController!
+    private var clipboard: ClipboardController!
     private var statusItem: NSStatusItem!
     private var contextualMenu: NSMenu!
     private var toggleMenuItem: NSMenuItem!
@@ -16,6 +17,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var altTabMenuItem: NSMenuItem!
     private var previewsMenuItem: NSMenuItem!
     private var screenPermissionMenuItem: NSMenuItem!
+    private var clipboardMenuItem: NSMenuItem!
+    private var clipboardPauseMenuItem: NSMenuItem!
+    private var clipboardShowMenuItem: NSMenuItem!
+    private var clipboardStatusMenuItem: NSMenuItem!
     private var diagnosticObserver: NSObjectProtocol?
     private var exerciseResult: [String: Any]?
     private var startupStatus = SMAppService.mainApp.status
@@ -32,33 +37,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         NSApp.setActivationPolicy(.accessory)
-        defaults.register(defaults: ["shortcutsEnabled": true, "altTabEnabled": true, "windowPreviewsEnabled": true])
+        defaults.register(defaults: ["shortcutsEnabled": true, "altTabEnabled": true, "windowPreviewsEnabled": true, "clipboardHistoryEnabled": true])
         controller = EventTapController(enabled: defaults.bool(forKey: "shortcutsEnabled"))
         switcher = WindowSwitcherController(enabled: defaults.bool(forKey: "altTabEnabled"),
             previewsEnabled: defaults.bool(forKey: "windowPreviewsEnabled"))
+        clipboard = ClipboardController(enabled: !preview && defaults.bool(forKey: "clipboardHistoryEnabled"),
+            root: preview ? FileManager.default.temporaryDirectory.appendingPathComponent("ctrl-switch-preview-" + UUID().uuidString) : nil)
         controller.onStatusChanged = { [weak self] _ in self?.updateAppearance() }
         controller.onAvailabilityChanged = { [weak self] available in
             self?.switcher.setKeyboardAvailable(available)
+            self?.clipboard.setKeyboardAvailable(available)
             self?.updateAppearance()
         }
-        controller.onKeyboardEvent = { [weak self] type, event in self?.switcher.handle(type: type, event: event) ?? false }
+        controller.onKeyboardEvent = { [weak self] type, event in
+            guard let self else { return false }
+            if self.clipboard.handle(type: type, event: event) { return true }
+            return self.switcher.handle(type: type, event: event)
+        }
         controller.onRemotePassthroughChanged = { [weak self] bypassed in
             self?.switcher.setInputBypassed(bypassed)
+            self?.clipboard.setInputBypassed(bypassed)
             self?.updateAppearance()
         }
         switcher.setInputBypassed(controller.remoteInputPassthrough)
-        controller.hasPendingSwitcherReleases = { [weak self] in self?.switcher.hasPendingReleases ?? false }
+        clipboard.setInputBypassed(controller.remoteInputPassthrough)
+        controller.hasPendingShortcutReleases = { [weak self] in
+            self?.switcher.hasPendingReleases == true || self?.clipboard.hasPendingReleases == true
+        }
+        controller.onSessionActiveChanged = { [weak self] active in self?.clipboard.setSessionActive(active) }
         controller.onInputInterrupted = { [weak self] in
-            DispatchQueue.main.async { [weak self] in self?.switcher.cancel(resetKeys: true) }
+            DispatchQueue.main.async { [weak self] in self?.switcher.cancel(resetKeys: true); self?.clipboard.interrupt() }
         }
         switcher.onKeyReleasesDrained = { [weak self] in self?.controller.reconcile() }
         switcher.onChanged = { [weak self] in self?.updateAppearance() }
+        switcher.onWillBegin = { [weak self] in self?.clipboard.dismiss() }
+        clipboard.onWillShow = { [weak self] in self?.switcher.cancel() }
+        clipboard.onChanged = { [weak self] in self?.updateAppearance() }
+        clipboard.onReleasesDrained = { [weak self] in self?.controller.reconcile() }
         makeStatusItem()
         makeMenu()
-        if !preview { controller.switcherEnabled = switcher.isEnabled; controller.start() }
+        if !preview { controller.switcherEnabled = switcher.isEnabled; controller.historyEnabled = clipboard.isEnabled; controller.start() }
         installReadOnlyDiagnostics()
         updateAppearance()
-        if !preview, (controller.isEnabled || switcher.isEnabled), !AXIsProcessTrusted() {
+        if !preview, (controller.isEnabled || switcher.isEnabled || clipboard.isEnabled), !AXIsProcessTrusted() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self, !self.permissionHelpPresentedThisRun else { return }
                 self.showPermissionHelp()
@@ -70,12 +91,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        clipboard?.stop()
         switcher?.stop()
         controller?.stop()
         if let diagnosticObserver { DistributedNotificationCenter.default().removeObserver(diagnosticObserver) }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        clipboard.stop()
         switcher.stop()
         controller.stop()
         guard switcher.previews.hasInFlightRequest else { return .terminateNow }
@@ -153,6 +176,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         contextualMenu.addItem(screenPermissionMenuItem)
         contextualMenu.addItem(.separator())
 
+        let history = NSMenuItem(title: "剪贴板历史", action: nil, keyEquivalent: "")
+        let historyMenu = NSMenu(title: "剪贴板历史")
+        clipboardStatusMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: ""); clipboardStatusMenuItem.isEnabled = false
+        historyMenu.addItem(clipboardStatusMenuItem)
+        clipboardMenuItem = NSMenuItem(title: "启用文字与图片历史", action: #selector(toggleClipboardHistory), keyEquivalent: "")
+        clipboardMenuItem.target = self; historyMenu.addItem(clipboardMenuItem)
+        clipboardShowMenuItem = NSMenuItem(title: "打开历史", action: #selector(showClipboardHistory), keyEquivalent: "")
+        clipboardShowMenuItem.target = self; historyMenu.addItem(clipboardShowMenuItem)
+        clipboardPauseMenuItem = NSMenuItem(title: "暂停记录", action: #selector(toggleClipboardPaused), keyEquivalent: "")
+        clipboardPauseMenuItem.target = self; historyMenu.addItem(clipboardPauseMenuItem)
+        let hotKey = NSMenuItem(title: "设置呼出快捷键…", action: #selector(configureClipboardShortcut), keyEquivalent: "")
+        hotKey.target = self; historyMenu.addItem(hotKey)
+        let clear = NSMenuItem(title: "清空全部历史…", action: #selector(clearClipboardHistory), keyEquivalent: "")
+        clear.target = self; historyMenu.addItem(clear)
+        history.submenu = historyMenu; contextualMenu.addItem(history); contextualMenu.addItem(.separator())
+
         startupMenuItem = NSMenuItem(title: "登录时启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         startupMenuItem.target = self
         contextualMenu.addItem(startupMenuItem)
@@ -192,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         startupStatus = SMAppService.mainApp.status
         switcher.cancel()
+        clipboard.dismiss()
         switcher.previews.refreshPermission()
         if !preview { controller.reconcile() }
         updateAppearance()
@@ -201,7 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard statusItem != nil, contextualMenu != nil else { return }
         let actualStatus = preview && controller.isEnabled ? EventTapController.Status.enabled : controller.status
         let remotePassthrough = controller.remoteInputPassthrough
-        let key = "\(actualStatus.rawValue)|\(controller.isEnabled)|\(controller.isAvailable)|\(switcher.isEnabled)|\(switcher.previewsEnabled)|\(switcher.previews.status.rawValue)|\(startupStatus.rawValue)|\(remotePassthrough)"
+        let key = "\(actualStatus.rawValue)|\(controller.isEnabled)|\(controller.isAvailable)|\(switcher.isEnabled)|\(switcher.previewsEnabled)|\(switcher.previews.status.rawValue)|\(startupStatus.rawValue)|\(remotePassthrough)|\(clipboard.isEnabled)|\(clipboard.isPaused)|\(clipboard.hotKey.title)|\(clipboard.snapshot.count)|\(clipboard.snapshot.bytes)|\(clipboard.snapshot.unavailable)"
         guard key != appearanceKey else { return }
         appearanceKey = key
         let isOn = actualStatus == .enabled
@@ -221,10 +261,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .suspended: description = "会话已暂停"
             }
         }
-        statusItem.button?.toolTip = "Ctrl 开关：\(description)\n右键：登录时启动 / 退出\n终端及 UU 远程保留原快捷键"
+        statusItem.button?.toolTip = "Ctrl 开关：\(description)\n剪贴板历史：\(clipboard.hotKey.title)\n右键：功能设置 / 登录时启动 / 退出\n终端及 UU 远程保留原快捷键"
         statusMenuItem.title = description
         toggleMenuItem.state = controller.isEnabled ? .on : .off
-        permissionMenuItem.isHidden = !needsAttention && (!switcher.isEnabled || controller.isAvailable)
+        permissionMenuItem.isHidden = !needsAttention && (!(switcher.isEnabled || clipboard.isEnabled) || controller.isAvailable)
+        clipboardMenuItem.state = clipboard.isEnabled ? .on : .off
+        clipboardPauseMenuItem.state = clipboard.isPaused ? .on : .off
+        clipboardPauseMenuItem.isEnabled = clipboard.isEnabled
+        clipboardShowMenuItem.title = remotePassthrough ? "UU 远程直通中" : "打开历史（\(clipboard.hotKey.title)）"
+        clipboardShowMenuItem.isEnabled = clipboard.isEnabled && !remotePassthrough
+        clipboardStatusMenuItem.title = clipboard.snapshot.unavailable ? "历史暂时不可用" : "\(clipboard.snapshot.count) 条 · \(clipboard.isPaused ? "已暂停记录" : "本机保存")"
         altTabMenuItem.state = switcher.isEnabled ? .on : .off
         altTabMenuItem.title = switcher.isEnabled && !controller.isAvailable
             ? "启用 Alt+Tab 窗口切换（等待辅助功能授权）" : "启用 Alt+Tab 窗口切换"
@@ -277,8 +323,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "允许使用快捷键与窗口切换"
-        alert.informativeText = "请在系统设置打开的权限列表中开启「CtrlSwitch.app」。\n\n用于七组 Ctrl 快捷键转换与 Alt+Tab 窗口切换，按键位置保持原样。\n\n更新后仍提示未授权时，请先用「－」移除旧记录，再用「＋」重新添加「应用程序」里的 CtrlSwitch.app。"
+        alert.messageText = "允许使用快捷键与快捷粘贴"
+        alert.informativeText = "请在系统设置打开的权限列表中开启「CtrlSwitch.app」。\n\n用于七组 Ctrl 快捷键、Alt+Tab、剪贴板历史快捷键与直接粘贴，按键位置保持原样。\n\n更新后仍提示未授权时，请先用「－」移除旧记录，再用「＋」重新添加「应用程序」里的 CtrlSwitch.app。"
         alert.alertStyle = .informational
         alert.addButton(withTitle: "打开辅助功能设置")
         alert.addButton(withTitle: "稍后")
@@ -300,6 +346,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.switcherEnabled = switcher.isEnabled
         if switcher.isEnabled, !AXIsProcessTrusted() { showPermissionHelp() }
     }
+
+    @objc private func toggleClipboardHistory() {
+        clipboard.setEnabled(!clipboard.isEnabled); controller.historyEnabled = clipboard.isEnabled
+        if clipboard.isEnabled, !AXIsProcessTrusted() { showPermissionHelp() }
+    }
+    @objc private func showClipboardHistory() {
+        DispatchQueue.main.async { [weak self] in self?.clipboard.togglePanel() }
+    }
+    @objc private func toggleClipboardPaused() { clipboard.togglePaused() }
+    @objc private func configureClipboardShortcut() { clipboard.configureShortcut() }
+    @objc private func clearClipboardHistory() { clipboard.clearHistory(keepingPinned: false) }
 
     @objc private func toggleWindowPreviews() {
         switcher.setPreviewsEnabled(!switcher.previewsEnabled)
@@ -359,6 +416,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "accessibilityGranted": AXIsProcessTrusted(), "keyboardTapActive": controller.isAvailable,
             "ctrlEnabled": controller.isEnabled, "altTabEnabled": switcher.isEnabled,
             "remoteInputPassthrough": controller.remoteInputPassthrough,
+            "clipboardHistoryEnabled": clipboard.isEnabled, "clipboardPaused": clipboard.isPaused,
+            "clipboardItemCount": clipboard.snapshot.count, "clipboardDiskBytes": clipboard.snapshot.bytes,
+            "clipboardThumbnailCacheBytes": clipboard.cacheBytes, "clipboardPanelVisible": clipboard.panel.isVisible,
+            "clipboardCaptured": clipboard.snapshot.captured, "clipboardSkipped": clipboard.snapshot.skipped,
+            "clipboardStorageUnavailable": clipboard.snapshot.unavailable, "clipboardLastAction": clipboard.lastAction,
             "switcherInputBypassed": switcher.isInputBypassed,
             "previewsEnabled": switcher.previewsEnabled, "previewStatus": switcher.previews.status.rawValue,
             "windowCount": switcher.inventory.windows.count,

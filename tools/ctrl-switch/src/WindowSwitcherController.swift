@@ -1,6 +1,7 @@
 import AppKit
 
 final class WindowSwitcherController {
+    var onWillBegin: (() -> Void)?
     private var keys = SwitcherKeyState()
     let inventory = WindowInventory()
     let previews = WindowPreviewProvider()
@@ -155,6 +156,7 @@ final class WindowSwitcherController {
         switch action {
         case .begin(let reverse):
             guard isEnabled, !keys.inputBypassed, keyboardAvailable, !ordered.isEmpty else { keys.cancel(); return }
+            onWillBegin?()
             inventory.cancelPendingActivation()
             selection = WindowSelection(ids: ordered.map(\.id), currentID: inventory.focusedID, reverse: reverse)
             let work = DispatchWorkItem { [weak self] in
